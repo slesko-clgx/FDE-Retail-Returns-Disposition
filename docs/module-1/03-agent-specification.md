@@ -5,6 +5,7 @@ Scenario 3: Retail Returns Disposition. Values marked **[A]** are assumptions to
 - **v2** (self-check round 1): model/code split, mutable case versus immutable decisions, customer-stated reason, lane confidence removed, enumerated rule ids, SLAs, spend cap, stub contracts, economics, governance.
 - **v3** (cold read round 2): protection on every fallback path, physical-inspection input, update handling by state, donate routing, human write path, rollout controls, crash recovery, roles.
 - **v3.1** (cold read round 3): final-lane authority, donate eligibility, rule carry-forward on updates, versioned evidence and conditional writes, per-case serialisation, staged recovery, idempotent tasks, hard spend bound, blind shadow tasks, pinned audits.
+- **v3.2** (build loop, slice 1): policy engine rejects a broken fallback contract (§2); R1 gap text for null fields and missing photo bytes; long-edge source for a usable photo (§3).
 
 ## 1. Purpose and scope
 
@@ -30,7 +31,7 @@ Scenario 3: Retail Returns Disposition. Values marked **[A]** are assumptions to
 
 **Model input:** usable photos, `tag_status`, `inspection_flags`, `category`, `order_line_description`, `customer_stated_reason`, and `customer_reason_text` inside a block labelled untrusted customer data.
 
-**Policy evaluation order (fixed):** R2 (always, even when ModelOutput is null), then R4, then R3 (using the grade after R4's correction), then R5, then R13, then mode combination. When ModelOutput is null, only R2, R13 and the fallback rule (`R1-EVIDENCE_TIMEOUT`, `R10-AGENT_UNAVAILABLE` or `R12-SPEND_CAP`) apply.
+**Policy evaluation order (fixed):** R2 (always, even when ModelOutput is null), then R4, then R3 (using the grade after R4's correction), then R5, then R13, then mode combination. When ModelOutput is null, only R2, R13 and the fallback rule (`R1-EVIDENCE_TIMEOUT`, `R10-AGENT_UNAVAILABLE` or `R12-SPEND_CAP`) apply. The policy engine raises an error and returns no decision if ModelOutput is null without exactly one of these three fallback rules, or if a fallback rule is given with a ModelOutput.
 
 **What customer text can and cannot do.** It can influence `reason_code` and `extracted_stated_reason`. It cannot change the protected-class gates (R2), the tag rule, inspection flags, thresholds, config or the mode combination, because none of these is decided by the model. Invariants: no protected unit is ever `AUTONOMOUS`; no `NEW_WITH_TAGS` without `tag_status = ATTACHED`; no autonomy with an inspection flag.
 
@@ -62,7 +63,7 @@ Scenario 3: Retail Returns Disposition. Values marked **[A]** are assumptions to
 | `fraud_signal_score` | decimal 0.00 to 1.00, or null |
 | `received_at` | ISO 8601 UTC |
 
-A photo is **usable** if its bytes (from I1) decode as JPEG and its long edge is at least `MIN_PHOTO_LONG_EDGE_PX`.
+A photo is **usable** if its bytes (from I1) decode as JPEG and its long edge (the larger of the record's `width_px` and `height_px`) is at least `MIN_PHOTO_LONG_EDGE_PX`. A photo whose bytes I1 cannot return is not usable.
 
 **ModelOutput** (I5 response; any schema violation is a model failure under R10)
 
@@ -190,7 +191,7 @@ A photo is **usable** if its bytes (from I1) decode as JPEG and its long edge is
 
 ## 5. Requirements
 
-**R1 Evidence check (orchestrator).** Required: `tag_status`, `inspection_result` and `unit_price_paid` not null; at least one usable photo of each of `FRONT`, `BACK`, `LABEL`. If any is missing or unusable: status `AWAITING_EVIDENCE`; create an `EVIDENCE_REQUEST` task in `BENCH` listing each gap with its reason (`LABEL: missing`, `FRONT: 800 px`, `FRONT: not a JPEG`); no model call; no TriageDecision. Re-run on `item.updated` per the update table. After `EVIDENCE_TIMEOUT_H` with gaps remaining, write a TriageDecision with no proposal and rules `[R1-EVIDENCE_TIMEOUT]` plus any R2 rules. Route it by final mode (R6).
+**R1 Evidence check (orchestrator).** Required: `tag_status`, `inspection_result` and `unit_price_paid` not null; at least one usable photo of each of `FRONT`, `BACK`, `LABEL`. If any is missing or unusable: status `AWAITING_EVIDENCE`; create an `EVIDENCE_REQUEST` task in `BENCH` listing each gap with its reason (`LABEL: missing`, `FRONT: 800 px`, `FRONT: not a JPEG`, and `tag_status: missing` for a null field; a photo with no bytes counts as `not a JPEG`); no model call; no TriageDecision. Re-run on `item.updated` per the update table. After `EVIDENCE_TIMEOUT_H` with gaps remaining, write a TriageDecision with no proposal and rules `[R1-EVIDENCE_TIMEOUT]` plus any R2 rules. Route it by final mode (R6).
 *Acceptance:* no `LABEL` photo gives `AWAITING_EVIDENCE`, a task listing `LABEL: missing`, zero model calls and zero decisions. A unit with no inspection result after 4 hours and price $40 goes to `AWAITING_PROCESSOR`; with price null it goes to `ESCALATED` with `[R1-EVIDENCE_TIMEOUT, R2-PRICE_UNKNOWN]`.
 
 **R2 Protected-class gate (policy engine; applied to every decision, with or without ModelOutput).** Add each rule that applies:
