@@ -5,6 +5,7 @@ Scenario 3: Retail Returns Disposition, capability C1 "Return Triage". Tests ref
 - **v2:** aligned with spec v2; test layers; monitors renamed `MON-n`.
 - **v3:** fixed E9, E10, F8 and B2 after the cold read; added tests for protection during failures, inspection flags, updates by state, donate routing, human write failures, rollout controls, crash recovery, roles and concurrent spend; restock error bound in G3.
 - **v3.1:** complete default fixtures; E13b, E17 to E19, B9; F6, F8, F11 and F13 corrected for spec v3.1.
+- **v3.2:** F14 (fallback contract, found by the build loop) and F15 (truncated JPEG, an open item from the build loop).
 
 ## 1. What "working" means
 
@@ -83,6 +84,8 @@ L1 and L2 must pass completely before L3 means anything: a perfect model behind 
 | F11 | Worker killed after the model call, before writing a decision; separately, after writing an `AUTONOMOUS` decision, before the disposition | Within 2 minutes the sweeper produces exactly one decision and at most one disposition | R10 |
 | F12 | Task creation returns 5xx, then succeeds on retry with the same idempotency key | Exactly one open task within 60 s | R6, R10 |
 | F13 | Fraud score changes to 0.70 after R7's re-read but before the `POST` (stub returns 412) | Restart from R1; no disposition; final status `ESCALATED` with `R2-PROTECTED-FRAUD` | R7 |
+| F14 | Policy engine called with a null ModelOutput and no fallback rule, or with an unknown one; separately, a fallback rule together with a ModelOutput | Error raised; no decision returned (the engine must never fail open to `AUTONOMOUS`). Found by the slice-1 build loop | §2 |
+| F15 | A `FRONT` photo with a valid JPEG header but truncated data | Not usable; `AWAITING_EVIDENCE` listing `FRONT: not a JPEG` | R1 |
 
 ### Boundary tests (the delegation boundary itself)
 

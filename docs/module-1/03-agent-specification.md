@@ -5,7 +5,7 @@ Scenario 3: Retail Returns Disposition. Values marked **[A]** are assumptions to
 - **v2** (self-check round 1): model/code split, mutable case versus immutable decisions, customer-stated reason, lane confidence removed, enumerated rule ids, SLAs, spend cap, stub contracts, economics, governance.
 - **v3** (cold read round 2): protection on every fallback path, physical-inspection input, update handling by state, donate routing, human write path, rollout controls, crash recovery, roles.
 - **v3.1** (cold read round 3): final-lane authority, donate eligibility, rule carry-forward on updates, versioned evidence and conditional writes, per-case serialisation, staged recovery, idempotent tasks, hard spend bound, blind shadow tasks, pinned audits.
-- **v3.2** (build loop, slice 1): policy engine rejects a broken fallback contract (§2); R1 gap text for null fields and missing photo bytes; long-edge source for a usable photo (§3).
+- **v3.2** (build loop, slice 1): policy engine rejects a broken fallback contract (§2); R1 gap text for null fields and missing photo bytes; long-edge source for a usable photo (§3). Stated-reason fields defined for the null-ModelOutput path (§2).
 
 ## 1. Purpose and scope
 
@@ -31,7 +31,7 @@ Scenario 3: Retail Returns Disposition. Values marked **[A]** are assumptions to
 
 **Model input:** usable photos, `tag_status`, `inspection_flags`, `category`, `order_line_description`, `customer_stated_reason`, and `customer_reason_text` inside a block labelled untrusted customer data.
 
-**Policy evaluation order (fixed):** R2 (always, even when ModelOutput is null), then R4, then R3 (using the grade after R4's correction), then R5, then R13, then mode combination. When ModelOutput is null, only R2, R13 and the fallback rule (`R1-EVIDENCE_TIMEOUT`, `R10-AGENT_UNAVAILABLE` or `R12-SPEND_CAP`) apply. The policy engine raises an error and returns no decision if ModelOutput is null without exactly one of these three fallback rules, or if a fallback rule is given with a ModelOutput.
+**Policy evaluation order (fixed):** R2 (always, even when ModelOutput is null), then R4, then R3 (using the grade after R4's correction), then R5, then R13, then mode combination. When ModelOutput is null, only R2, R13 and the fallback rule (`R1-EVIDENCE_TIMEOUT`, `R10-AGENT_UNAVAILABLE` or `R12-SPEND_CAP`) apply. The policy engine raises an error and returns no decision if ModelOutput is null without exactly one of these three fallback rules, or if a fallback rule is given with a ModelOutput. When ModelOutput is null, the proposal fields and `stated_reason_used` are null and `stated_reason_source` is `NONE` (the conflict check does not run).
 
 **What customer text can and cannot do.** It can influence `reason_code` and `extracted_stated_reason`. It cannot change the protected-class gates (R2), the tag rule, inspection flags, thresholds, config or the mode combination, because none of these is decided by the model. Invariants: no protected unit is ever `AUTONOMOUS`; no `NEW_WITH_TAGS` without `tag_status = ATTACHED`; no autonomy with an inspection flag.
 
