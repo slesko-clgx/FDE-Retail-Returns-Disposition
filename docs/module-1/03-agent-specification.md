@@ -1,4 +1,4 @@
-# Artefact 3: Agent Specification, Capability C1 "Return Triage" (DRAFT v3)
+# Artefact 3: Agent Specification, Capability C1 "Return Triage" (DRAFT v3.3)
 
 Scenario 3: Retail Returns Disposition. Values marked **[A]** are assumptions to validate (Artefact 5). Identifiers in `CODE_CASE` are exact values the builder must use. "Must" is mandatory; nothing is optional unless it says "optional".
 
@@ -6,6 +6,7 @@ Scenario 3: Retail Returns Disposition. Values marked **[A]** are assumptions to
 - **v3** (cold read round 2): protection on every fallback path, physical-inspection input, update handling by state, donate routing, human write path, rollout controls, crash recovery, roles.
 - **v3.1** (cold read round 3): final-lane authority, donate eligibility, rule carry-forward on updates, versioned evidence and conditional writes, per-case serialisation, staged recovery, idempotent tasks, hard spend bound, blind shadow tasks, pinned audits.
 - **v3.2** (build loop, slice 1): policy engine rejects a broken fallback contract (§2); R1 gap text for null fields and missing photo bytes; long-edge source for a usable photo (§3). Stated-reason fields defined for the null-ModelOutput path (§2).
+- **v3.3** (peer-review package): classification definitions for condition grades and reason codes (§3); a usable photo must fully decode; unknown rule ids are an error (§3); orchestrator handling of a policy-engine error (R10).
 
 ## 1. Purpose and scope
 
@@ -63,7 +64,7 @@ Scenario 3: Retail Returns Disposition. Values marked **[A]** are assumptions to
 | `fraud_signal_score` | decimal 0.00 to 1.00, or null |
 | `received_at` | ISO 8601 UTC |
 
-A photo is **usable** if its bytes (from I1) decode as JPEG and its long edge (the larger of the record's `width_px` and `height_px`) is at least `MIN_PHOTO_LONG_EDGE_PX`. A photo whose bytes I1 cannot return is not usable.
+A photo is **usable** if its bytes (from I1) fully decode as JPEG (a truncated or corrupt file is not usable) and its long edge (the larger of the record's `width_px` and `height_px`) is at least `MIN_PHOTO_LONG_EDGE_PX`. A photo whose bytes I1 cannot return is not usable.
 
 **ModelOutput** (I5 response; any schema violation is a model failure under R10)
 
@@ -169,6 +170,31 @@ A photo is **usable** if its bytes (from I1) decode as JPEG and its long edge (t
 | `R1-EVIDENCE_TIMEOUT`, `R2-FRAUD_UNKNOWN`, `R3-LOW_CONFIDENCE`, `R3-WRONG_ITEM`, `R3-CONFLICT`, `R4-LOW_CONFIDENCE`, `R4-TAG_MISMATCH`, `R4-INSPECTION_ISSUE`, `R4-GRADE_REQUIRES_CONFIRM`, `R5-LANE_REQUIRES_CONFIRM`, `R7-WRITE_FAILED`, `R10-AGENT_UNAVAILABLE`, `R12-SPEND_CAP`, `R13-SHADOW_MODE`, `R13-LANE_NOT_ENABLED` | `PROCESSOR_CONFIRM` |
 | `R2-PROTECTED-HIGH_VALUE`, `R2-PROTECTED-ESCALATED`, `R2-PROTECTED-FRAUD`, `R2-PRICE_UNKNOWN`, `R2-SUSPECT_SWAP`, `R5-DESTROY` | `HUMAN_ONLY` |
 
+Any value not in this table is an error. The mode combination raises an error on an unknown id; it never ranks it.
+
+**Classification definitions [A].** These are the only criteria for condition grade and reason code. The model prompt contains this subsection verbatim, and `prompt_version` changes whenever it changes. Golden-set labellers, processors and auditors use the same text. It is a first draft, to be replaced by the client's grading standard (A17).
+
+*Condition grade*, judged from the photos and the processor's inspection flags. A flag counts as evidence of that issue. If a unit fits more than one grade, the lowest applies, in this order: `UNSELLABLE` < `DAMAGED` < `MINOR_DEFECT` < `LIKE_NEW` < `NEW_WITH_TAGS`.
+
+| Grade | Definition |
+|---|---|
+| `NEW_WITH_TAGS` | `tag_status = ATTACHED`; no sign of wear, washing, odour, stain, damage or alteration; all original parts present (belt, spare buttons, detachable hood) |
+| `LIKE_NEW` | Same as `NEW_WITH_TAGS`, except the tags are removed or the item never had them |
+| `MINOR_DEFECT` | Only cosmetic issues that need no repair or cleaning and do not affect fit or function: pilling, a loose thread, slight fading, light creasing, a small scuff on footwear |
+| `DAMAGED` | At least one issue that needs repair or cleaning before resale, or that affects function: a tear, hole or failed seam; a broken or missing fastener; a missing part; any stain; any odour |
+| `UNSELLABLE` | Cannot be sold in any channel even after repair or cleaning: mould, bodily fluids or pests; or a safety hazard (for example an exposed nail or wire) |
+
+*Reason code*: the reason the evidence best supports. If several fit, the first in this order applies: `WRONG_ITEM_SHIPPED`, `DEFECTIVE`, `DID_NOT_FIT`, `CHANGED_MIND`.
+
+| Reason | Definition |
+|---|---|
+| `WRONG_ITEM_SHIPPED` | The `LABEL` photo shows a SKU different from `sku`, or a size or colour different from `order_line_description`. The same evidence fits a customer returning a different item, which is why this code always needs a processor (R3) |
+| `DEFECTIVE` | A fault from manufacture or materials, present at delivery: a seam that failed without strain, a zip that never worked, colour run, a misprint, or a size label that does not match the garment. Wear or accidental damage after delivery is not `DEFECTIVE` |
+| `DID_NOT_FIT` | No fault; the customer's reason is size or fit |
+| `CHANGED_MIND` | No fault; any other preference (style, colour, quality expectations, no longer wanted), or no reason given |
+
+If the evidence shows wear or damage the customer did not mention, the model does not change the reason to explain it. It reports the stated reason (or `CHANGED_MIND` if there is none) and grades the damage. R3's conflict check then sends the unit to a person, who may assign `SUSPECTED_FRAUD`.
+
 ## 4. Config (one versioned document; values are proposals [A])
 
 | Name | Value |
@@ -273,6 +299,7 @@ A rejected donate batch line is an `OVERRIDDEN` decision: the approver must supp
 
 **R10 Fail-closed degradation and recovery (orchestrator).**
 - **Model (I5):** if the call exceeds `MODEL_TIMEOUT_S`, errors, or fails the ModelOutput schema, write a decision with no proposal, `R10-AGENT_UNAVAILABLE` plus any R2 rules, and route it by R6. No retry. Alert if more than `UNAVAILABLE_ALERT_RATE` of units in any 15-minute window take this path.
+- **Policy engine error:** if the engine raises (a contract violation or an unknown rule id), call it again with ModelOutput null and fallback `R10-AGENT_UNAVAILABLE`, route the result by R6, and raise an operations alert. An engine error is a defect, not an outage, so every occurrence alerts.
 - **Returns system (I1):** if unavailable, stop consuming events, raise an operations alert, and the bench works today's manual process. On recovery, process queued events and skip any unit whose `GET` disposition returns a lane.
 - **Order system (I2, upstream of I1):** price null; R1 holds the unit, then R2 adds `R2-PRICE_UNKNOWN` on timeout.
 - **Fraud service (I4):** score null; R2 adds `R2-FRAUD_UNKNOWN`.
@@ -363,6 +390,8 @@ Defaults: `LIVE`, `AUTONOMOUS_LANES = {OUTLET, RESTOCK_AS_NEW}`, `inspection_res
 - C2 and C3 are interface-only.
 - Full integration contracts are pending (A9); the build uses stubs.
 - Customer text can still bias reason classification within allowed outputs; the invariants in §2 bound the damage.
+- The classification definitions (§3) are the author's first draft, not the client's grading standard (A17). They have not been tested for agreement between labellers.
+- The slice-1 build was verified against v3.2. The v3.3 rules that touch it (full JPEG decode, unknown rule ids) are not yet built or tested.
 - A long order-system outage sends every timed-out unit to supervisors (`R2-PRICE_UNKNOWN`). That is deliberate fail-closed behaviour; supervisor capacity during outages is unknown.
 - The `INSPECTION_FLAG` and `OVERRIDE_REASON` lists are first drafts, to be revised from shadow-mode notes.
 - Physical access to restocked units for audit within 24 hours is assumed [A].

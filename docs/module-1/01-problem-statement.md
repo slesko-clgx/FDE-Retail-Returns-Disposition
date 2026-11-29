@@ -1,4 +1,4 @@
-# Artefact 1: Problem Statement & Success Metrics (DRAFT v1)
+# Artefact 1: Problem Statement & Success Metrics (DRAFT v1.1)
 
 Scenario 3: Retail Returns Disposition. Status: first draft. Every figure marked **[G]** is given in the scenario, **[D]** is derived from given figures, **[A]** is an assumption to validate.
 

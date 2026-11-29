@@ -1,4 +1,4 @@
-# Artefact 5: Assumptions, Unknowns and Client Questions (DRAFT v1)
+# Artefact 5: Assumptions, Unknowns and Client Questions (DRAFT v1.2)
 
 Scenario 3: Retail Returns Disposition. Each item lists the assumption, the hypothesis it depends on, how to test it, what breaks if it is false, priority, and confidence. IDs link to Artefacts 1 to 4. Confidence is Low / Medium / High and reflects evidence we hold today, which is almost none: the author has no retail domain experience, so every domain figure is Low unless the scenario states it.
 
@@ -26,6 +26,7 @@ Scenario 3: Retail Returns Disposition. Each item lists the assumption, the hypo
 | A14 | Model-reported confidence is calibrated enough to gate on | At a stated 0.90, observed accuracy is at least 0.88 | Reliability curve on the golden set (validation G2) | Confidence gates (R3, R4) are meaningless; autonomy must stay off until a calibration step exists | High | Low |
 | A15 | Standard photo capture adds at most 30 s per item | Capture of 3 photos and a tag scan fits into current handling | Time study of 50 items at the bench | Added capture time on all 4,500 items can cancel the decision-time saving; the payback story fails | High | Low |
 | A16 | The return form records a customer-selected reason code | Online and store forms have a reason dropdown stored with the return | Inspect both forms and 100 return records | The R3 conflict check relies on the model extracting the reason from text (`stated_reason_source = MODEL`), which is weaker | Medium | Medium |
+| A17 | The spec's grade and reason definitions (spec §3) match how the client grades today, and people can apply them consistently | Two senior processors labelling the same units with the §3 definitions agree on at least 85% of grades and reasons | Ask for the client's grading guide or SOP; run a 50-unit labelling trial with two seniors before building the golden set | Model, labellers and auditors judge by different standards; accuracy (M1, M2) cannot be measured and audits can't be trusted | High | Low |
 
 ## 3. What we deliberately do not know yet
 
@@ -49,12 +50,13 @@ Status of every assumption above: **[Flagged for validation]**. None is [Known] 
 | 7 | What does a processor do in a typical day, and which tasks may change? | A7, A12, A15 | Returns operations manager, plus HR |
 | 8 | Who approves threshold changes, and how fast? | R11, D14 | VP of Operations |
 | 9 | Do the online and store return forms record a reason code? | A16 | E-commerce product owner |
+| 10 | Is there a written grading guide, and who owns it? Can two seniors join a 50-unit labelling trial? | A17 | Returns operations manager |
 
 ## 5. Assumptions that drive the design most (read first)
 
-A1, A2, A3, A6, A9, A14 and A15. If two or more fail, the first slice must change before building. The order of discovery is: data pull (Q1), then API check (Q4), then fraud signal (Q3), then the bench time study (Q7).
+A1, A2, A3, A6, A9, A14, A15 and A17. If two or more fail, the first slice must change before building. The order of discovery is: data pull (Q1), then API check (Q4), then fraud signal (Q3), then the bench time study (Q7).
 
-## 6. Self-diagnosis (for the critique pool)
+## 6. Self-diagnosis
 
 Where this work is weakest:
 - All domain numbers are assumed; thresholds were chosen by reasoning, not data.
@@ -63,4 +65,6 @@ Where this work is weakest:
 - The validation design asserts targets (95% lane, 1% restock error) without a client-grounded cost of error.
 - Self-check v1 found that spec v1 left a builder to guess in eight places, including whether the model or code sets the decision mode, and a status field on a record declared immutable. The lesson: a spec that reads well can still contradict itself across sections, so check entity and state definitions against every requirement that touches them.
 - **Calibration gap:** I estimated about 80 for spec v2; a cold reader scored it 58. Cold reads then scored v3 at 62 and v3.1 at 82. My blind spot was behaviour between states (late updates, crashes, partial writes) and failure paths that drop protection, for example a $220 item reaching the normal bench when the model is down.
+- **The judgement core was missing until v3.3.** The spec defined every rule around the model's classification but not the classification itself: nothing said what separates `LIKE_NEW` from `MINOR_DEFECT`. The definitions now exist (spec §3) but are mine, not the client's, and untested for agreement (A17).
+- **Build loop:** Claude Code built the policy slice from spec v3.1 and passed 159 of 159 hidden checks first time. The one defect an added check exposed was a fail-open at a component boundary (null model output with no fallback gave `AUTONOMOUS`), a Design Gap. The lesson: specify what each component does with invalid input, not only valid input.
 - Autonomy was first defined as "no human touch", which the delegation analysis made impossible (every item is photographed by a person). The value case now counts decisions removed, which is smaller and depends on A15.

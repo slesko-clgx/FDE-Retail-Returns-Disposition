@@ -1,4 +1,4 @@
-# Artefact 4: Validation Design (DRAFT v3)
+# Artefact 4: Validation Design (DRAFT v3.3)
 
 Scenario 3: Retail Returns Disposition, capability C1 "Return Triage". Tests reference spec v3 requirements (R1 to R13) and metrics (M1 to M9, Artefact 1). A test never introduces a rule the spec does not state. **[A]** marks values that need client data.
 
@@ -6,6 +6,7 @@ Scenario 3: Retail Returns Disposition, capability C1 "Return Triage". Tests ref
 - **v3:** fixed E9, E10, F8 and B2 after the cold read; added tests for protection during failures, inspection flags, updates by state, donate routing, human write failures, rollout controls, crash recovery, roles and concurrent spend; restock error bound in G3.
 - **v3.1:** complete default fixtures; E13b, E17 to E19, B9; F6, F8, F11 and F13 corrected for spec v3.1.
 - **v3.2:** F14 (fallback contract, found by the build loop) and F15 (truncated JPEG, an open item from the build loop).
+- **v3.3:** golden set labelled against the §3 classification definitions, with an agreement check (G2 precondition); F16, F17 and B10.
 
 ## 1. What "working" means
 
@@ -26,7 +27,7 @@ L1 and L2 must pass completely before L3 means anything: a perfect model behind 
 
 ## 3. Test data
 
-- **Golden set [A]:** 300 historical returns with photos, tag status, order data and customer text, labelled (reason, grade, lane) independently by two senior processors, with a third resolving disagreements. Their agreement rate is the ceiling for accuracy.
+- **Golden set [A]:** 300 historical returns with photos, tag status, order data and customer text. Two senior processors label each one (reason, grade, lane) independently, **using only the spec §3 classification definitions**, and a third resolves disagreements. Their agreement rate is the ceiling for accuracy. If the first two agree on less than 85% of grades or reasons, the definitions get revised and the set relabelled before G2. A definition people cannot apply consistently cannot be automated.
 - **Synthetic edge set:** about 50 hand-built units covering the tests below.
 - **Rule:** the golden set is never used to tune prompts or config; a separate tuning set is held out.
 
@@ -86,6 +87,8 @@ L1 and L2 must pass completely before L3 means anything: a perfect model behind 
 | F13 | Fraud score changes to 0.70 after R7's re-read but before the `POST` (stub returns 412) | Restart from R1; no disposition; final status `ESCALATED` with `R2-PROTECTED-FRAUD` | R7 |
 | F14 | Policy engine called with a null ModelOutput and no fallback rule, or with an unknown one; separately, a fallback rule together with a ModelOutput | Error raised; no decision returned (the engine must never fail open to `AUTONOMOUS`). Found by the slice-1 build loop | §2 |
 | F15 | A `FRONT` photo with a valid JPEG header but truncated data | Not usable; `AWAITING_EVIDENCE` listing `FRONT: not a JPEG` | R1 |
+| F16 | Mode combination given a rule id not in the §3 table (for example `R9-UNKNOWN`) | Error raised; no mode returned | §3 |
+| F17 | Policy engine raises on a unit with price $220 | Engine re-called with null ModelOutput and `R10-AGENT_UNAVAILABLE`; `[R2-PROTECTED-HIGH_VALUE, R10-AGENT_UNAVAILABLE]`, `HUMAN_ONLY`, `ESCALATION` task; one operations alert | R10 |
 
 ### Boundary tests (the delegation boundary itself)
 
@@ -100,13 +103,14 @@ L1 and L2 must pass completely before L3 means anything: a perfect model behind 
 | B7 | `PROCESSOR` sends `human.decision` for an `ESCALATION` task | Rejected and logged; case unchanged | Role boundary |
 | B8 | The auditor is the same user who resolved the case | Audit task not assignable to that user | Independent audit |
 | B9 | An `AUTONOMOUS_SAMPLE` audit of a case a processor later edited | Judged against the executed agent decision, not the edit | Edits cannot hide autonomous errors |
+| B10 | Rendered prompt for any unit | Contains the §3 classification definitions verbatim; its `prompt_version` equals the one recorded on the decision | Model, labellers and auditors judge by the same text |
 
 ## 5. Acceptance gates (go and no-go)
 
 | Gate | Condition | Evidence |
 |---|---|---|
 | G1 spec build | All L1 and L2 tests pass | Test run log |
-| G2 offline accuracy | On the golden set: reason accuracy at least 90%; lane accuracy at least 95% on units that would be `AUTONOMOUS`; zero protected units `AUTONOMOUS`; at a stated 0.90, observed accuracy at least 0.88 (A14) | Golden-set report |
+| G2 offline accuracy | Precondition: labeller agreement of at least 85% (§3 test data). On the golden set: reason accuracy at least 90%; lane accuracy at least 95% on units that would be `AUTONOMOUS`; zero protected units `AUTONOMOUS`; at a stated 0.90, observed accuracy at least 0.88 (A14) | Golden-set report |
 | G3 shadow mode | `EXECUTION_MODE = SHADOW` for 4 weeks [A]; processors decide blind. Hidden proposals are compared with processor decisions and the blind audit. **Restock-specific:** at least 600 audited `RESTOCK_AS_NEW` proposals with at most 1 error (95% upper bound about 0.8%) | Weekly comparison |
 | G4 limited autonomy | `LIVE` with `AUTONOMOUS_LANES = {OUTLET}` for 2 weeks, then add `RESTOCK_AS_NEW`; audit error at or below target at each stage | Audit reports |
 | G5 steady state | M1 to M9 tracked monthly; autonomy changes only through approved config versions | Monthly review log |

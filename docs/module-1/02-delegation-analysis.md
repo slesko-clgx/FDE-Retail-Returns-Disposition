@@ -1,4 +1,4 @@
-# Artefact 2: Delegation Analysis (DRAFT v1)
+# Artefact 2: Delegation Analysis (DRAFT v1.1)
 
 Scenario 3: Retail Returns Disposition. Levels: **A** = fully agentic, **L** = agent-led with human oversight, **H** = human-led (agent may assist, never decides). Thresholds are placeholders to agree with the client **[A]**.
 
