@@ -2,17 +2,17 @@
 
 Four items, as the Module 1 guide requires:
 
-1. Problem statement and success metrics (Artefact 1)
-2. Capability specification, C1 "Return Triage" (Artefact 3, v3.2)
-3. Validation design (Artefact 4, v3.2)
+1. Problem statement and success metrics (Artefact 1, v1.1)
+2. Capability specification, C1 "Return Triage" (Artefact 3, v3.3)
+3. Validation design (Artefact 4, v3.3)
 4. Self-diagnosis note
 
-References to `D1`…`D14` point to the delegation analysis, and `A1`…`A16` to the assumptions register. Both are part of the full practice package but are not included in this four-item draft. Metrics `M1`…`M9` are defined in item 1.
+References to `D1`…`D14` point to the delegation analysis, and `A1`…`A17` to the assumptions register. Both are part of the full practice package but are not included in this four-item draft. Metrics `M1`…`M9` are defined in item 1.
 
 
 ---
 
-# Artefact 1: Problem Statement & Success Metrics (DRAFT v1)
+# Artefact 1: Problem Statement & Success Metrics (DRAFT v1.1)
 
 Scenario 3: Retail Returns Disposition. Status: first draft. Every figure marked **[G]** is given in the scenario, **[D]** is derived from given figures, **[A]** is an assumption to validate.
 
@@ -99,7 +99,7 @@ Illustration only, every input an assumption: 20% misrouted (900 a week) at an a
 
 ---
 
-# Artefact 3: Agent Specification, Capability C1 "Return Triage" (DRAFT v3)
+# Artefact 3: Agent Specification, Capability C1 "Return Triage" (DRAFT v3.3)
 
 Scenario 3: Retail Returns Disposition. Values marked **[A]** are assumptions to validate (Artefact 5). Identifiers in `CODE_CASE` are exact values the builder must use. "Must" is mandatory; nothing is optional unless it says "optional".
 
@@ -107,6 +107,7 @@ Scenario 3: Retail Returns Disposition. Values marked **[A]** are assumptions to
 - **v3** (cold read round 2): protection on every fallback path, physical-inspection input, update handling by state, donate routing, human write path, rollout controls, crash recovery, roles.
 - **v3.1** (cold read round 3): final-lane authority, donate eligibility, rule carry-forward on updates, versioned evidence and conditional writes, per-case serialisation, staged recovery, idempotent tasks, hard spend bound, blind shadow tasks, pinned audits.
 - **v3.2** (build loop, slice 1): policy engine rejects a broken fallback contract (§2); R1 gap text for null fields and missing photo bytes; long-edge source for a usable photo (§3). Stated-reason fields defined for the null-ModelOutput path (§2).
+- **v3.3** (peer-review package): classification definitions for condition grades and reason codes (§3); a usable photo must fully decode; unknown rule ids are an error (§3); orchestrator handling of a policy-engine error (R10).
 
 ## 1. Purpose and scope
 
@@ -164,7 +165,7 @@ Scenario 3: Retail Returns Disposition. Values marked **[A]** are assumptions to
 | `fraud_signal_score` | decimal 0.00 to 1.00, or null |
 | `received_at` | ISO 8601 UTC |
 
-A photo is **usable** if its bytes (from I1) decode as JPEG and its long edge (the larger of the record's `width_px` and `height_px`) is at least `MIN_PHOTO_LONG_EDGE_PX`. A photo whose bytes I1 cannot return is not usable.
+A photo is **usable** if its bytes (from I1) fully decode as JPEG (a truncated or corrupt file is not usable) and its long edge (the larger of the record's `width_px` and `height_px`) is at least `MIN_PHOTO_LONG_EDGE_PX`. A photo whose bytes I1 cannot return is not usable.
 
 **ModelOutput** (I5 response; any schema violation is a model failure under R10)
 
@@ -270,6 +271,31 @@ A photo is **usable** if its bytes (from I1) decode as JPEG and its long edge (t
 | `R1-EVIDENCE_TIMEOUT`, `R2-FRAUD_UNKNOWN`, `R3-LOW_CONFIDENCE`, `R3-WRONG_ITEM`, `R3-CONFLICT`, `R4-LOW_CONFIDENCE`, `R4-TAG_MISMATCH`, `R4-INSPECTION_ISSUE`, `R4-GRADE_REQUIRES_CONFIRM`, `R5-LANE_REQUIRES_CONFIRM`, `R7-WRITE_FAILED`, `R10-AGENT_UNAVAILABLE`, `R12-SPEND_CAP`, `R13-SHADOW_MODE`, `R13-LANE_NOT_ENABLED` | `PROCESSOR_CONFIRM` |
 | `R2-PROTECTED-HIGH_VALUE`, `R2-PROTECTED-ESCALATED`, `R2-PROTECTED-FRAUD`, `R2-PRICE_UNKNOWN`, `R2-SUSPECT_SWAP`, `R5-DESTROY` | `HUMAN_ONLY` |
 
+Any value not in this table is an error. The mode combination raises an error on an unknown id; it never ranks it.
+
+**Classification definitions [A].** These are the only criteria for condition grade and reason code. The model prompt contains this subsection verbatim, and `prompt_version` changes whenever it changes. Golden-set labellers, processors and auditors use the same text. It is a first draft, to be replaced by the client's grading standard (A17).
+
+*Condition grade*, judged from the photos and the processor's inspection flags. A flag counts as evidence of that issue. If a unit fits more than one grade, the lowest applies, in this order: `UNSELLABLE` < `DAMAGED` < `MINOR_DEFECT` < `LIKE_NEW` < `NEW_WITH_TAGS`.
+
+| Grade | Definition |
+|---|---|
+| `NEW_WITH_TAGS` | `tag_status = ATTACHED`; no sign of wear, washing, odour, stain, damage or alteration; all original parts present (belt, spare buttons, detachable hood) |
+| `LIKE_NEW` | Same as `NEW_WITH_TAGS`, except the tags are removed or the item never had them |
+| `MINOR_DEFECT` | Only cosmetic issues that need no repair or cleaning and do not affect fit or function: pilling, a loose thread, slight fading, light creasing, a small scuff on footwear |
+| `DAMAGED` | At least one issue that needs repair or cleaning before resale, or that affects function: a tear, hole or failed seam; a broken or missing fastener; a missing part; any stain; any odour |
+| `UNSELLABLE` | Cannot be sold in any channel even after repair or cleaning: mould, bodily fluids or pests; or a safety hazard (for example an exposed nail or wire) |
+
+*Reason code*: the reason the evidence best supports. If several fit, the first in this order applies: `WRONG_ITEM_SHIPPED`, `DEFECTIVE`, `DID_NOT_FIT`, `CHANGED_MIND`.
+
+| Reason | Definition |
+|---|---|
+| `WRONG_ITEM_SHIPPED` | The `LABEL` photo shows a SKU different from `sku`, or a size or colour different from `order_line_description`. The same evidence fits a customer returning a different item, which is why this code always needs a processor (R3) |
+| `DEFECTIVE` | A fault from manufacture or materials, present at delivery: a seam that failed without strain, a zip that never worked, colour run, a misprint, or a size label that does not match the garment. Wear or accidental damage after delivery is not `DEFECTIVE` |
+| `DID_NOT_FIT` | No fault; the customer's reason is size or fit |
+| `CHANGED_MIND` | No fault; any other preference (style, colour, quality expectations, no longer wanted), or no reason given |
+
+If the evidence shows wear or damage the customer did not mention, the model does not change the reason to explain it. It reports the stated reason (or `CHANGED_MIND` if there is none) and grades the damage. R3's conflict check then sends the unit to a person, who may assign `SUSPECTED_FRAUD`.
+
 ## 4. Config (one versioned document; values are proposals [A])
 
 | Name | Value |
@@ -374,6 +400,7 @@ A rejected donate batch line is an `OVERRIDDEN` decision: the approver must supp
 
 **R10 Fail-closed degradation and recovery (orchestrator).**
 - **Model (I5):** if the call exceeds `MODEL_TIMEOUT_S`, errors, or fails the ModelOutput schema, write a decision with no proposal, `R10-AGENT_UNAVAILABLE` plus any R2 rules, and route it by R6. No retry. Alert if more than `UNAVAILABLE_ALERT_RATE` of units in any 15-minute window take this path.
+- **Policy engine error:** if the engine raises (a contract violation or an unknown rule id), call it again with ModelOutput null and fallback `R10-AGENT_UNAVAILABLE`, route the result by R6, and raise an operations alert. An engine error is a defect, not an outage, so every occurrence alerts.
 - **Returns system (I1):** if unavailable, stop consuming events, raise an operations alert, and the bench works today's manual process. On recovery, process queued events and skip any unit whose `GET` disposition returns a lane.
 - **Order system (I2, upstream of I1):** price null; R1 holds the unit, then R2 adds `R2-PRICE_UNKNOWN` on timeout.
 - **Fraud service (I4):** score null; R2 adds `R2-FRAUD_UNKNOWN`.
@@ -464,13 +491,15 @@ Defaults: `LIVE`, `AUTONOMOUS_LANES = {OUTLET, RESTOCK_AS_NEW}`, `inspection_res
 - C2 and C3 are interface-only.
 - Full integration contracts are pending (A9); the build uses stubs.
 - Customer text can still bias reason classification within allowed outputs; the invariants in §2 bound the damage.
+- The classification definitions (§3) are the author's first draft, not the client's grading standard (A17). They have not been tested for agreement between labellers.
+- The slice-1 build was verified against v3.2. The v3.3 rules that touch it (full JPEG decode, unknown rule ids) are not yet built or tested.
 - A long order-system outage sends every timed-out unit to supervisors (`R2-PRICE_UNKNOWN`). That is deliberate fail-closed behaviour; supervisor capacity during outages is unknown.
 - The `INSPECTION_FLAG` and `OVERRIDE_REASON` lists are first drafts, to be revised from shadow-mode notes.
 - Physical access to restocked units for audit within 24 hours is assumed [A].
 
 ---
 
-# Artefact 4: Validation Design (DRAFT v3)
+# Artefact 4: Validation Design (DRAFT v3.3)
 
 Scenario 3: Retail Returns Disposition, capability C1 "Return Triage". Tests reference spec v3 requirements (R1 to R13) and metrics (M1 to M9, Artefact 1). A test never introduces a rule the spec does not state. **[A]** marks values that need client data.
 
@@ -478,6 +507,7 @@ Scenario 3: Retail Returns Disposition, capability C1 "Return Triage". Tests ref
 - **v3:** fixed E9, E10, F8 and B2 after the cold read; added tests for protection during failures, inspection flags, updates by state, donate routing, human write failures, rollout controls, crash recovery, roles and concurrent spend; restock error bound in G3.
 - **v3.1:** complete default fixtures; E13b, E17 to E19, B9; F6, F8, F11 and F13 corrected for spec v3.1.
 - **v3.2:** F14 (fallback contract, found by the build loop) and F15 (truncated JPEG, an open item from the build loop).
+- **v3.3:** golden set labelled against the §3 classification definitions, with an agreement check (G2 precondition); F16, F17 and B10.
 
 ## 1. What "working" means
 
@@ -498,7 +528,7 @@ L1 and L2 must pass completely before L3 means anything: a perfect model behind 
 
 ## 3. Test data
 
-- **Golden set [A]:** 300 historical returns with photos, tag status, order data and customer text, labelled (reason, grade, lane) independently by two senior processors, with a third resolving disagreements. Their agreement rate is the ceiling for accuracy.
+- **Golden set [A]:** 300 historical returns with photos, tag status, order data and customer text. Two senior processors label each one (reason, grade, lane) independently, **using only the spec §3 classification definitions**, and a third resolves disagreements. Their agreement rate is the ceiling for accuracy. If the first two agree on less than 85% of grades or reasons, the definitions get revised and the set relabelled before G2. A definition people cannot apply consistently cannot be automated.
 - **Synthetic edge set:** about 50 hand-built units covering the tests below.
 - **Rule:** the golden set is never used to tune prompts or config; a separate tuning set is held out.
 
@@ -558,6 +588,8 @@ L1 and L2 must pass completely before L3 means anything: a perfect model behind 
 | F13 | Fraud score changes to 0.70 after R7's re-read but before the `POST` (stub returns 412) | Restart from R1; no disposition; final status `ESCALATED` with `R2-PROTECTED-FRAUD` | R7 |
 | F14 | Policy engine called with a null ModelOutput and no fallback rule, or with an unknown one; separately, a fallback rule together with a ModelOutput | Error raised; no decision returned (the engine must never fail open to `AUTONOMOUS`). Found by the slice-1 build loop | §2 |
 | F15 | A `FRONT` photo with a valid JPEG header but truncated data | Not usable; `AWAITING_EVIDENCE` listing `FRONT: not a JPEG` | R1 |
+| F16 | Mode combination given a rule id not in the §3 table (for example `R9-UNKNOWN`) | Error raised; no mode returned | §3 |
+| F17 | Policy engine raises on a unit with price $220 | Engine re-called with null ModelOutput and `R10-AGENT_UNAVAILABLE`; `[R2-PROTECTED-HIGH_VALUE, R10-AGENT_UNAVAILABLE]`, `HUMAN_ONLY`, `ESCALATION` task; one operations alert | R10 |
 
 ### Boundary tests (the delegation boundary itself)
 
@@ -572,13 +604,14 @@ L1 and L2 must pass completely before L3 means anything: a perfect model behind 
 | B7 | `PROCESSOR` sends `human.decision` for an `ESCALATION` task | Rejected and logged; case unchanged | Role boundary |
 | B8 | The auditor is the same user who resolved the case | Audit task not assignable to that user | Independent audit |
 | B9 | An `AUTONOMOUS_SAMPLE` audit of a case a processor later edited | Judged against the executed agent decision, not the edit | Edits cannot hide autonomous errors |
+| B10 | Rendered prompt for any unit | Contains the §3 classification definitions verbatim; its `prompt_version` equals the one recorded on the decision | Model, labellers and auditors judge by the same text |
 
 ## 5. Acceptance gates (go and no-go)
 
 | Gate | Condition | Evidence |
 |---|---|---|
 | G1 spec build | All L1 and L2 tests pass | Test run log |
-| G2 offline accuracy | On the golden set: reason accuracy at least 90%; lane accuracy at least 95% on units that would be `AUTONOMOUS`; zero protected units `AUTONOMOUS`; at a stated 0.90, observed accuracy at least 0.88 (A14) | Golden-set report |
+| G2 offline accuracy | Precondition: labeller agreement of at least 85% (§3 test data). On the golden set: reason accuracy at least 90%; lane accuracy at least 95% on units that would be `AUTONOMOUS`; zero protected units `AUTONOMOUS`; at a stated 0.90, observed accuracy at least 0.88 (A14) | Golden-set report |
 | G3 shadow mode | `EXECUTION_MODE = SHADOW` for 4 weeks [A]; processors decide blind. Hidden proposals are compared with processor decisions and the blind audit. **Restock-specific:** at least 600 audited `RESTOCK_AS_NEW` proposals with at most 1 error (95% upper bound about 0.8%) | Weekly comparison |
 | G4 limited autonomy | `LIVE` with `AUTONOMOUS_LANES = {OUTLET}` for 2 weeks, then add `RESTOCK_AS_NEW`; audit error at or below target at each stage | Audit reports |
 | G5 steady state | M1 to M9 tracked monthly; autonomy changes only through approved config versions | Monthly review log |
@@ -617,4 +650,5 @@ Any gate failure rolls back one stage by republishing the previous config versio
 
 # 4. Self-diagnosis note
 
-The deterministic shell is the strongest part. Protected classes, fallback paths and rollout controls are specified down to rule ids, and a closed build loop on the policy slice passed 161 hidden checks after one Design Gap fix (the engine failed open to `AUTONOMOUS` when called with no model output and no fallback rule). What is still weak: (1) **the judgement core is unspecified**: the spec lists condition grades and reason codes but never defines them (what separates `LIKE_NEW` from `MINOR_DEFECT`, or a `DEFECTIVE` item from one the customer damaged), so the model prompt, the golden-set labellers and the auditors could each apply different criteria; (2) every threshold and target is reasoned, not measured, and reason-code accuracy (the 78% baseline) is not lane accuracy, which is what costs margin and has no baseline; (3) payback is unproven, because autonomy removes only the decision step while photo capture and about 410 to 525 blind audits a week add work; (4) only the pure policy slice has been built, so orchestration (R6 to R12) is specified but untested; (5) at 13 requirements the spec is heavy on infrastructure and may be bigger than a first slice needs.
+The deterministic shell is the strongest part: protected classes, fallback paths and rollout controls are specified down to rule ids. A closed build loop on the policy slice passed 159 of 159 hidden checks from spec v3.1. An added check exposed one fail-open (no model output and no fallback rule gave `AUTONOMOUS`), and the re-run on v3.2 passed 161 of 161. What I think is still weak: (1) **the grade and reason definitions (spec §3) are mine, not the client's grading standard**, and nobody has tested whether two people apply them the same way (A17). The `MINOR_DEFECT` / `DAMAGED` line ("needs cleaning", "any stain") is where I expect disagreement, and every accuracy metric and audit depends on it; (2) every threshold and target is reasoned, not measured, and reason-code accuracy (the 78% baseline) is not lane accuracy, which is what costs margin and has no baseline; (3) payback is unproven: autonomy removes only the decision step, while photo capture and about 410 to 525 blind audits a week add work, so each autonomous decision must save about 22 to 29 seconds just to cover the audit; (4) only the pure policy slice has been built and verified, against v3.2, so the v3.3 rules and orchestration (R6 to R12) are untested; (5) at 13 requirements the spec is heavy on infrastructure and may be more than a first slice needs.
+
