@@ -118,6 +118,7 @@ Checked against: buildable-spec-anatomy (5-point check), production-spec-checkli
 | 3 | v3 (cold read) | 62 | Final-lane authority bypass; ordering of side effects; staged recovery; spend reservation not a hard cap; shadow mode not blind; incomplete test fixtures |
 | 4 | v3.1 (verification pass) | 82 | 4 remaining blockers (shadow routing on updates, E14 fixture, audit task keys, recovery after disposition), all fixed in v3.1 |
 | 5 | v3.3 (full self-assessment, Dec 1) | 74 | 7 blockers: model never received the ordered SKU (introduced by v3.3); late inspection flags and pending human writes could get around the boundary; outage-recovery scope; lost-response human writes; evidence-request recovery; golden-set lane oracle. All fixed in v3.4. Full output: `self-assessment-v3.3.md` |
+| 6 | v3.4 (full self-assessment, Dec 1 pm) | 68 | 7 blockers, all in crash recovery, uncertain writes, rollback and shadow-mode feedback. The classification and delegation core is rated strong. Full output: `self-assessment-v3.4.md` | Response: v3.5 cut scope (execution moved to C1b) instead of adding more text; fixed D11 early escalation and blind shadow feedback in C1.
 
 **Calibration lesson.** The author estimated about 80 for v2; a cold reader gave it 58. Each round fixed what was visible and exposed the next layer: first the logic, then the failure paths, then concurrency and recovery. The jump to 82 came only after the spec defined behaviour **between** states (updates, crashes, partial writes), not just within them.
 
