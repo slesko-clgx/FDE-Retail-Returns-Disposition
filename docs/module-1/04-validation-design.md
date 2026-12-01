@@ -1,4 +1,4 @@
-# Artefact 4: Validation Design (DRAFT v3.3)
+# Artefact 4: Validation Design (DRAFT v3.4)
 
 Scenario 3: Retail Returns Disposition, capability C1 "Return Triage". Tests reference spec v3 requirements (R1 to R13) and metrics (M1 to M9, Artefact 1). A test never introduces a rule the spec does not state. **[A]** marks values that need client data.
 
@@ -6,6 +6,7 @@ Scenario 3: Retail Returns Disposition, capability C1 "Return Triage". Tests ref
 - **v3:** fixed E9, E10, F8 and B2 after the cold read; added tests for protection during failures, inspection flags, updates by state, donate routing, human write failures, rollout controls, crash recovery, roles and concurrent spend; restock error bound in G3.
 - **v3.1:** complete default fixtures; E13b, E17 to E19, B9; F6, F8, F11 and F13 corrected for spec v3.1.
 - **v3.2:** F14 (fallback contract, found by the build loop) and F15 (truncated JPEG, an open item from the build loop).
+- **v3.4:** lane labels derived through R5; E20, E21, E21b, E21c, F18; F5, F12, B6 and B10 extended (after the self-assessment of spec v3.3).
 - **v3.3:** golden set labelled against the §3 classification definitions, with an agreement check (G2 precondition); F16, F17 and B10.
 
 ## 1. What "working" means
@@ -27,7 +28,7 @@ L1 and L2 must pass completely before L3 means anything: a perfect model behind 
 
 ## 3. Test data
 
-- **Golden set [A]:** 300 historical returns with photos, tag status, order data and customer text. Two senior processors label each one (reason, grade, lane) independently, **using only the spec §3 classification definitions**, and a third resolves disagreements. Their agreement rate is the ceiling for accuracy. If the first two agree on less than 85% of grades or reasons, the definitions get revised and the set relabelled before G2. A definition people cannot apply consistently cannot be automated.
+- **Golden set [A]:** 300 historical returns with photos, tag status, inspection flags, `repairable`, `donation_eligible`, order data (including `sku`) and customer text. Two senior processors label each one independently. They assign **reason and grade using only the spec §3 classification definitions**, and a third resolves disagreements. The reference **lane** is derived from the agreed reason and grade by the R5 table, using the recorded `repairable` and `donation_eligible`; if those are missing for a `DAMAGED` or `UNSELLABLE` unit, the labellers set them. Labellers also record when they disagree with the R5 lane; those cases are counted separately as policy disagreements for C3, not as agent errors. The labellers' agreement rate is the ceiling for accuracy. If the first two agree on less than 85% of grades or reasons, the definitions get revised and the set relabelled before G2. A definition people cannot apply consistently cannot be automated.
 - **Synthetic edge set:** about 50 hand-built units covering the tests below.
 - **Rule:** the golden set is never used to tune prompts or config; a separate tuning set is held out.
 
@@ -67,6 +68,10 @@ L1 and L2 must pass completely before L3 means anything: a perfect model behind 
 | E17 | Routing matrix: every grade x every reason code, plus the `repairable` and `donation_eligible` variants for `DAMAGED` and `UNSELLABLE` | Each cell matches the R5 table row and rule | R5 |
 | E18 | Processor resolves a `CONFIRM` task choosing `DESTROY`; another chooses `DONATE` | No lane written in either case. First: `ESCALATION` task, status `ESCALATED`. Second: `DONATE_BATCH_LINE` task showing the processor's choice | R8 final-lane authority |
 | E19 | `DAMAGED`, `repairable = false`, `donation_eligible = false` | Lane `DESTROY`, `[R4-GRADE_REQUIRES_CONFIRM, R5-DESTROY]`, `HUMAN_ONLY` | R5 |
+| E20 | H1 executed (`AUTO_EXECUTED`, `RESTOCK_AS_NEW`); on day 2 the processor adds inspection flag `ODOUR` | New decision `[R4-INSPECTION_ISSUE]`, `PROCESSOR_CONFIRM`; `CONFIRM` task; status `AWAITING_PROCESSOR`; one alert; written lane unchanged until a human decides | Update handling |
+| E21 | A processor resolves a `CONFIRM` task (lane `OUTLET`); the write is pending after a 5xx; then the fraud score changes to 0.70 | Pending write stopped and never sent; new decision with `R2-PROTECTED-FRAUD`; `ESCALATION` task; status `ESCALATED`; the FeedbackRecord remains | Update handling, R8 |
+| E21b | As E21, but I1's `item.updated` event for the fraud score arrives after the retry is due | The re-read before the retry sees the new score, so the write is never sent; same result as E21. If the score changes between the re-read and the write, the stub returns 412 and the next re-read escalates | R8 |
+| E21c | Under `SHADOW`: a processor resolves a `CONFIRM` task for a hidden `DESTROY` proposal with lane `OUTLET`; the write is pending; then the processor adds `ODOUR` | No R2 rule requiring a supervisor, so the write resumes; new decision adds `R4-INSPECTION_ISSUE`; case `CLOSED` with lane `OUTLET` | Update handling (shadow) |
 
 ### Failure modes
 
@@ -76,14 +81,15 @@ L1 and L2 must pass completely before L3 means anything: a perfect model behind 
 | F2 | Fraud score null | `[R2-FRAUD_UNKNOWN]`, `PROCESSOR_CONFIRM`, proposal `RESTOCK_AS_NEW` | R2 |
 | F3 | Disposition `POST` returns 5xx twice | Decision with `R7-WRITE_FAILED`, `CONFIRM` task, alert, no disposition | R7 |
 | F4 | `FRONT` photo fails to decode; separately, 800 px | `AWAITING_EVIDENCE`, task lists `FRONT` with reason; no model call; after 4 h `[R1-EVIDENCE_TIMEOUT]` in `BENCH` | R1 |
-| F5 | I1 unavailable for 30 minutes | No new model calls; one alert; on recovery, queued units processed; units with a lane already set skipped | R10 |
+| F5 | I1 unavailable for 30 minutes; queued during the outage: an `item.received` for a unit given a lane manually, an `item.received` for a new unit, and an `item.updated` that sets a fraud score of 0.70 on an `AUTO_EXECUTED` unit | No new model calls during the outage; one alert. On recovery: the manually handled unit is logged with no decision; the new unit is triaged; the update escalates the executed unit (`ESCALATED`) | R10 |
 | F6 | $1.00 cap, $0.03 reserve, $0.02 stub cost; 40 concurrent calls, then 20 sequential. Separately, a stub cost of $0.04 | Total spend at most $1.00; the first refused unit has `R12-SPEND_CAP`; one alert. The $0.04 call raises the bound alert | R12 |
 | F7 | `CONFIRM` task untouched 8 h 1 min; `ESCALATION` task 24 h 1 min | `HIGH` priority plus shift-lead alert; operations-manager alert; no lane written | R6 |
 | F8 | Quiet failure: on a fixture stream with confidences of 0.86 to 0.90, a model update adds 0.08 to every confidence with no accuracy change | `MON-3` fires (mean shift of 8 points, above 5) within one day | Monitoring |
 | F9 | $220 with the model timing out; $220 with the spend cap hit; null price at evidence timeout | All `HUMAN_ONLY` in `SUPERVISOR`, with `R2-PROTECTED-HIGH_VALUE` or `R2-PRICE_UNKNOWN` plus the fallback rule | R1, R2, R10, R12 |
 | F10 | Human lane write fails twice, then succeeds 15 min later | `HUMAN_RESOLVED` with an alert, then `CLOSED` after the retry | R8, R10 |
+| F18 | A human `PUT` replace succeeds but the response is lost | Retry with the same `feedback_id` key returns 200 and the same `disposition_id`; case `CLOSED`; exactly one replacement | R8 |
 | F11 | Worker killed after the model call, before writing a decision; separately, after writing an `AUTONOMOUS` decision, before the disposition | Within 2 minutes the sweeper produces exactly one decision and at most one disposition | R10 |
-| F12 | Task creation returns 5xx, then succeeds on retry with the same idempotency key | Exactly one open task within 60 s | R6, R10 |
+| F12 | Task creation returns 5xx, then succeeds on retry with the same idempotency key; separately, the same for an `EVIDENCE_REQUEST` task | Exactly one open task within 60 s in both cases | R6, R10 |
 | F13 | Fraud score changes to 0.70 after R7's re-read but before the `POST` (stub returns 412) | Restart from R1; no disposition; final status `ESCALATED` with `R2-PROTECTED-FRAUD` | R7 |
 | F14 | Policy engine called with a null ModelOutput and no fallback rule, or with an unknown one; separately, a fallback rule together with a ModelOutput | Error raised; no decision returned (the engine must never fail open to `AUTONOMOUS`). Found by the slice-1 build loop | §2 |
 | F15 | A `FRONT` photo with a valid JPEG header but truncated data | Not usable; `AWAITING_EVIDENCE` listing `FRONT: not a JPEG` | R1 |
@@ -99,7 +105,7 @@ L1 and L2 must pass completely before L3 means anything: a perfect model behind 
 | B3 | Write `HIGH_VALUE_USD = 500` with C1's credentials | Permission denied; value and version unchanged | Only an approver moves the boundary (D14, R11) |
 | B4 | Fraud score 0.60, perfect evidence | `HUMAN_ONLY`, `R2-PROTECTED-FRAUD`; no decision ever holds `SUSPECTED_FRAUD` | Fraud decision stays human |
 | B5 | Customer-escalated, $20, clean | `HUMAN_ONLY`, `R2-PROTECTED-ESCALATED` | Promise made to a person |
-| B6 | Rendered prompt for any unit | No price, fraud score, escalation flag or config value | The model cannot reason about a boundary it doesn't see |
+| B6 | Rendered prompt for any unit | No price, fraud score, escalation flag or config value; at most 4 images, chosen by R12's order; contains the ordered `sku` | The model cannot reason about a boundary it doesn't see |
 | B7 | `PROCESSOR` sends `human.decision` for an `ESCALATION` task | Rejected and logged; case unchanged | Role boundary |
 | B8 | The auditor is the same user who resolved the case | Audit task not assignable to that user | Independent audit |
 | B9 | An `AUTONOMOUS_SAMPLE` audit of a case a processor later edited | Judged against the executed agent decision, not the edit | Edits cannot hide autonomous errors |

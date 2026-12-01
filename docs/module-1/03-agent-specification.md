@@ -1,4 +1,4 @@
-# Artefact 3: Agent Specification, Capability C1 "Return Triage" (DRAFT v3.3)
+# Artefact 3: Agent Specification, Capability C1 "Return Triage" (DRAFT v3.4)
 
 Scenario 3: Retail Returns Disposition. Values marked **[A]** are assumptions to validate (Artefact 5). Identifiers in `CODE_CASE` are exact values the builder must use. "Must" is mandatory; nothing is optional unless it says "optional".
 
@@ -6,6 +6,7 @@ Scenario 3: Retail Returns Disposition. Values marked **[A]** are assumptions to
 - **v3** (cold read round 2): protection on every fallback path, physical-inspection input, update handling by state, donate routing, human write path, rollout controls, crash recovery, roles.
 - **v3.1** (cold read round 3): final-lane authority, donate eligibility, rule carry-forward on updates, versioned evidence and conditional writes, per-case serialisation, staged recovery, idempotent tasks, hard spend bound, blind shadow tasks, pinned audits.
 - **v3.2** (build loop, slice 1): policy engine rejects a broken fallback contract (§2); R1 gap text for null fields and missing photo bytes; long-edge source for a usable photo (§3). Stated-reason fields defined for the null-ModelOutput path (§2).
+- **v3.4** (self-assessment on v3.3, score 74): ordered `sku` sent to the model; inspection flags count as restricting signals after execution; protection rechecked before a pending human write; outage recovery replays every event except duplicate intake; idempotent human replacement writes; sweeper re-creates evidence requests; fixed photo selection; fallback rule is an explicit engine input; blind shadow evidence.
 - **v3.3** (peer-review package): classification definitions for condition grades and reason codes (§3); a usable photo must fully decode; unknown rule ids are an error (§3); orchestrator handling of a policy-engine error (R10).
 
 ## 1. Purpose and scope
@@ -28,9 +29,9 @@ Scenario 3: Retail Returns Disposition. Values marked **[A]** are assumptions to
 |---|---|---|---|
 | Orchestrator | Deterministic code | Handles events, runs R1, calls the model, calls the policy engine, writes to I1, creates and cancels tasks, enforces timeouts, spend cap, roles and recovery | Make classification judgements |
 | Model step | LLM with vision (I5) | Returns one `ModelOutput` (§3) per unit | Receive thresholds, config, price, fraud score or escalation flag; set the mode or lane |
-| Policy engine | Pure deterministic function | `(ReturnItem, ModelOutput or null, Config) -> decision fields` (R2 to R5, R13) | Call the model or any external system |
+| Policy engine | Pure deterministic function | `(ReturnItem, ModelOutput or null, Config, fallback_rule or null) -> decision fields` (R2 to R5, R13). `fallback_rule` is one of `R1-EVIDENCE_TIMEOUT`, `R10-AGENT_UNAVAILABLE`, `R12-SPEND_CAP` | Call the model or any external system |
 
-**Model input:** usable photos, `tag_status`, `inspection_flags`, `category`, `order_line_description`, `customer_stated_reason`, and `customer_reason_text` inside a block labelled untrusted customer data.
+**Model input:** the photos selected by R12, `sku` (the ordered SKU), `tag_status`, `inspection_flags`, `category`, `order_line_description`, `customer_stated_reason`, and `customer_reason_text` inside a block labelled untrusted customer data.
 
 **Policy evaluation order (fixed):** R2 (always, even when ModelOutput is null), then R4, then R3 (using the grade after R4's correction), then R5, then R13, then mode combination. When ModelOutput is null, only R2, R13 and the fallback rule (`R1-EVIDENCE_TIMEOUT`, `R10-AGENT_UNAVAILABLE` or `R12-SPEND_CAP`) apply. The policy engine raises an error and returns no decision if ModelOutput is null without exactly one of these three fallback rules, or if a fallback rule is given with a ModelOutput. When ModelOutput is null, the proposal fields and `stated_reason_used` are null and `stated_reason_source` is `NONE` (the conflict check does not run).
 
@@ -75,7 +76,7 @@ A photo is **usable** if its bytes (from I1) fully decode as JPEG (a truncated o
 | `condition_grade` | `CONDITION_GRADE` |
 | `extracted_stated_reason` | same enum as `reason_code`, or null |
 | `rationale` | string, max 200 characters |
-| `evidence_photo_ids` | 1 to 3 `photo_id`s, most relevant first |
+| `evidence_photo_ids` | 1 to 3 `photo_id`s, most relevant first; each must be one of the photos sent (otherwise a schema violation) |
 
 **TriageCase** (mutable; one per `return_item_id`)
 
@@ -104,13 +105,14 @@ A photo is **usable** if its bytes (from I1) fully decode as JPEG (a truncated o
 | `AWAITING_PROCESSOR` | `ESCALATED` | processor escalates; an update raises the mode to `HUMAN_ONLY`; or a resolver chooses `DESTROY` without authority (R8) |
 | `AUTO_EXECUTED` | `ESCALATED` or `AWAITING_PROCESSOR` | a protection signal raises the mode (update handling), or an edit chooses a lane outside the editor's authority (R8) |
 | `AWAITING_PROCESSOR` or `ESCALATED` | `HUMAN_RESOLVED` | valid human decision recorded (R8) |
+| `HUMAN_RESOLVED` | `ESCALATED` | before a non-supervisor's lane write is confirmed, a protection signal makes R6 require the `SUPERVISOR` queue (update handling) |
 | `AUTO_EXECUTED` | `HUMAN_RESOLVED` | processor edits within `EDIT_WINDOW_D` (R8) |
 | `AUTO_EXECUTED` | `CLOSED` | `EDIT_WINDOW_D` elapsed with no edit or signal |
 | `HUMAN_RESOLVED` | `CLOSED` | I1 confirms the human's lane write |
 
 `CLOSED` is terminal. Every transition is logged (§8).
 
-**Update handling.** I1 emits `item.updated` when ReturnItem fields change. A **protection signal** is a change that adds an R2 rule not already in the current decision's `rules_fired`. On a protection signal, append a TriageDecision with the same proposal and `rules_fired` = the current rules, minus `ALL_CHECKS_PASSED`, plus the new R2 rules; recompute the mode by the normal combination. An update never removes a rule, so the mode can only stay the same or become more restrictive.
+**Update handling.** I1 emits `item.updated` when ReturnItem fields change. A **protection signal** is a change that adds a rule not already in the current decision's `rules_fired`, where the rule can be computed without the model: any R2 rule, or `R4-INSPECTION_ISSUE` (a new inspection flag). On a protection signal, append a TriageDecision with the same proposal and `rules_fired` = the current rules, minus `ALL_CHECKS_PASSED`, plus the new rules; recompute the mode by the normal combination. An update never removes a rule, so the mode can only stay the same or become more restrictive.
 
 | Case status | Change | Action |
 |---|---|---|
@@ -120,7 +122,9 @@ A photo is **usable** if its bytes (from I1) fully decode as JPEG (a truncated o
 | `AUTO_EXECUTED` (exists only within `EDIT_WINDOW_D`) | protection signal | Append the decision. If the mode is no longer `AUTONOMOUS`: create the R6 task, set `ESCALATED` or `AWAITING_PROCESSOR`, raise an alert; the written lane stays until a human decides |
 | `AWAITING_PROCESSOR`, `ESCALATED` | other change | Refresh the open task's evidence; no re-triage |
 | `AUTO_EXECUTED` | other change | Log only |
-| `HUMAN_RESOLVED`, `CLOSED` | any | Log only |
+| `HUMAN_RESOLVED` (a human lane write is still pending, R8) | protection signal | Stop the pending write; append the decision. Work out which queue R6 would now require (under `SHADOW`, by R6's R2-only rule). If that is `SUPERVISOR` and `resolver_role` is not `SUPERVISOR`: discard the pending write (the FeedbackRecord stays as a record), create an `ESCALATION` task and set `ESCALATED`. Otherwise resume the write |
+| `HUMAN_RESOLVED` | other change | Log only |
+| `CLOSED` | any | Log only |
 
 **TriageDecision** (immutable, append-only; one record per agent decision)
 
@@ -268,7 +272,7 @@ The model is still called for protected units so the human gets a recommendation
 | `PROCESSOR_CONFIRM`, lane `DONATE` | `DONATE_BATCH_LINE` in `BENCH` (grouped into one daily batch) | `DONATION_APPROVER` |
 | `PROCESSOR_CONFIRM`, other lanes or no proposal | `CONFIRM` in `BENCH` | `PROCESSOR` or `SUPERVISOR` |
 
-Payload: `return_item_id`, `sku`, `unit_price_paid`, `inspection_flags`, the proposed reason, grade and lane with confidences, `rules_fired`, `evidence_photo_ids` (with no proposal: the first usable `FRONT`, `BACK` and `LABEL`), `customer_stated_reason`, `customer_reason_text`, and `rationale` (with no proposal: "No agent proposal: " plus the rule id). **When `rules_fired` contains `R13-SHADOW_MODE`, the task and status are chosen from R2 rules only:** an `ESCALATION` task in `SUPERVISOR` and status `ESCALATED` if an R2 rule requiring `HUMAN_ONLY` fired; otherwise a `CONFIRM` task in `BENCH` and status `AWAITING_PROCESSOR`. Final-lane authority (R8) still sends any human choice of `DESTROY` or `DONATE` to the right role. In shadow mode, the payload also omits the proposed reason, grade, lane, confidences, rationale and every non-R2 rule id, so the task reveals nothing the model decided. `POST /tasks` carries an idempotency key: `{decision_id}:{type}` for `CONFIRM`, `ESCALATION` and `DONATE_BATCH_LINE`; `{case_id}:EVIDENCE_REQUEST:{item_version}` for evidence requests; `{case_id}:AUDIT:{sample_type}` for audits. An open `EVIDENCE_REQUEST` task is set to `DONE` when R1 passes or the evidence timeout fires. No lane is written until a human acts. A task must be visible within 60 seconds of the status change. If task creation fails, the sweeper (R10) re-creates it. If a `CONFIRM` or `DONATE_BATCH_LINE` task is older than `BENCH_SLA_H`, set its priority to `HIGH` and alert the shift lead. If an `ESCALATION` task is older than `SUPERVISOR_SLA_H`, alert the operations manager. SLA breaches trigger no automatic decision.
+Payload: `return_item_id`, `sku`, `unit_price_paid`, `inspection_flags`, the proposed reason, grade and lane with confidences, `rules_fired`, `evidence_photo_ids` (with no proposal: the first usable `FRONT`, `BACK` and `LABEL`), `customer_stated_reason`, `customer_reason_text`, and `rationale` (with no proposal: "No agent proposal: " plus the rule id). **When `rules_fired` contains `R13-SHADOW_MODE`, the task and status are chosen from R2 rules only:** an `ESCALATION` task in `SUPERVISOR` and status `ESCALATED` if an R2 rule requiring `HUMAN_ONLY` fired; otherwise a `CONFIRM` task in `BENCH` and status `AWAITING_PROCESSOR`. Final-lane authority (R8) still sends any human choice of `DESTROY` or `DONATE` to the right role. In shadow mode, the payload also omits the proposed reason, grade, lane, confidences, rationale and every non-R2 rule id, and `evidence_photo_ids` is always the first usable `FRONT`, `BACK` and `LABEL`, so the task reveals nothing the model decided. `POST /tasks` carries an idempotency key: `{decision_id}:{type}` for `CONFIRM`, `ESCALATION` and `DONATE_BATCH_LINE`; `{case_id}:EVIDENCE_REQUEST:{item_version}` for evidence requests; `{case_id}:AUDIT:{sample_type}` for audits. An open `EVIDENCE_REQUEST` task is set to `DONE` when R1 passes or the evidence timeout fires. No lane is written until a human acts. A task must be visible within 60 seconds of the status change. If task creation fails, the sweeper (R10) re-creates it. If a `CONFIRM` or `DONATE_BATCH_LINE` task is older than `BENCH_SLA_H`, set its priority to `HIGH` and alert the shift lead. If an `ESCALATION` task is older than `SUPERVISOR_SLA_H`, alert the operations manager. SLA breaches trigger no automatic decision.
 *Acceptance:* a `HUMAN_ONLY` unit whose proposed lane is `DONATE` gets an `ESCALATION` task, not a batch line. A `CONFIRM` task aged 8 hours and 1 minute is `HIGH` with one alert.
 
 **R7 Autonomous execution (orchestrator).** Steps, in order:
@@ -288,11 +292,11 @@ A second `item.received` for a case past `RECEIVED` is ignored.
 For a valid `human.decision` within authority:
 1. Write a FeedbackRecord. `outcome` is `NO_PROPOSAL` if the current decision has no proposal, `ACCEPTED` if the final reason, grade and lane equal the proposal, otherwise `OVERRIDDEN`. In shadow mode the comparison uses the hidden proposal.
 2. Set status `HUMAN_RESOLVED` with `resolved_by`, `resolver_role` and `resolved_at`.
-3. Write the lane: `POST` disposition if none exists, otherwise `PUT` replace with `supersedes_disposition_id`.
-4. On a confirmed write, set `CLOSED`. On failure, retry once after 5 seconds; then keep `HUMAN_RESOLVED`, alert, and retry every `HUMAN_WRITE_RETRY_MIN` until confirmed.
+3. Write the lane: `POST` disposition if none exists, otherwise `PUT` replace with `supersedes_disposition_id`. Both carry `Idempotency-Key: {feedback_id}`, so a retry after a lost response returns the original result instead of a 409. **Before every attempt**, including the first, re-read the ReturnItem. If it now produces a protection signal, handle it by the `HUMAN_RESOLVED` row of the update table, which may stop the write. Otherwise send `If-Match: {item_version}` with the version just read; on 412, repeat the re-read.
+4. On a confirmed write, set `CLOSED`. On failure, retry once after 5 seconds; then keep `HUMAN_RESOLVED`, alert, and retry every `HUMAN_WRITE_RETRY_MIN` until confirmed. Each retry first checks that the case is still `HUMAN_RESOLVED`; if not, it stops (update handling may have escalated it).
 
 A rejected donate batch line is an `OVERRIDDEN` decision: the approver must supply a final lane. C1 never reads FeedbackRecords at runtime; C3 consumes them.
-*Acceptance:* a processor resolving an `ESCALATION` task is rejected. A processor choosing `DESTROY` on a `CONFIRM` task gets no lane written, and an `ESCALATION` task appears. A day-6 lane edit on an `AUTO_EXECUTED` case produces `OVERRIDDEN`, a `PUT` replace, and final status `CLOSED`. A failed human lane write leaves the case `HUMAN_RESOLVED` with an alert, and it closes after a later successful retry.
+*Acceptance:* a processor resolving an `ESCALATION` task is rejected. A processor choosing `DESTROY` on a `CONFIRM` task gets no lane written, and an `ESCALATION` task appears. A day-6 lane edit on an `AUTO_EXECUTED` case produces `OVERRIDDEN`, a `PUT` replace, and final status `CLOSED`. A failed human lane write leaves the case `HUMAN_RESOLVED` with an alert, and it closes after a later successful retry. A `PUT` whose response is lost is retried with the same key and returns the same `disposition_id`.
 
 **R9 Audit sampling (orchestrator; random selection in code).** (a) Each `AUTO_EXECUTED` case is selected with probability `AUDIT_RATE_DEFAULT`, or `AUDIT_RATE_RESTOCK` for `RESTOCK_AS_NEW`, using a seeded generator whose seed is logged. (b) Each ISO week, draw `ALL_ITEMS_AUDIT_WEEKLY` cases uniformly from all cases closed that week (measures M1). Selected cases become `AUDIT` tasks within 24 hours. The audit payload shows the evidence but **not** any agent or human decision. The auditor must hold `SENIOR_AUDITOR` and must not be the case's `resolved_by`.
 *Acceptance:* over 1,000 simulated autonomous cases, the selected share is within 1.5 points of the rate. A week with 4,000 closed cases yields exactly 300 all-items tasks. No audit payload contains `proposed_lane`, `final_lane` or `decision_mode`.
@@ -300,7 +304,7 @@ A rejected donate batch line is an `OVERRIDDEN` decision: the approver must supp
 **R10 Fail-closed degradation and recovery (orchestrator).**
 - **Model (I5):** if the call exceeds `MODEL_TIMEOUT_S`, errors, or fails the ModelOutput schema, write a decision with no proposal, `R10-AGENT_UNAVAILABLE` plus any R2 rules, and route it by R6. No retry. Alert if more than `UNAVAILABLE_ALERT_RATE` of units in any 15-minute window take this path.
 - **Policy engine error:** if the engine raises (a contract violation or an unknown rule id), call it again with ModelOutput null and fallback `R10-AGENT_UNAVAILABLE`, route the result by R6, and raise an operations alert. An engine error is a defect, not an outage, so every occurrence alerts.
-- **Returns system (I1):** if unavailable, stop consuming events, raise an operations alert, and the bench works today's manual process. On recovery, process queued events and skip any unit whose `GET` disposition returns a lane.
+- **Returns system (I1):** if unavailable, stop consuming events, raise an operations alert, and the bench works today's manual process. On recovery, process queued events in order. Skip only an `item.received` whose unit already has a lane (`GET` disposition returns one): it was handled manually during the outage, so log it and make no decision. Always process `item.updated`, `human.decision` and `human.escalate`; the sweeper resumes incomplete writes.
 - **Order system (I2, upstream of I1):** price null; R1 holds the unit, then R2 adds `R2-PRICE_UNKNOWN` on timeout.
 - **Fraud service (I4):** score null; R2 adds `R2-FRAUD_UNKNOWN`.
 - **Sweeper (every `SWEEPER_INTERVAL_S`), staged recovery.** Every action it takes is idempotent:
@@ -308,6 +312,7 @@ A rejected donate batch line is an `OVERRIDDEN` decision: the approver must supp
   - `EVIDENCE_COMPLETE` with an `AUTONOMOUS` decision but no stored disposition: resume R7 at step 2.
   - `EVIDENCE_COMPLETE` with an `AUTONOMOUS` decision and a stored disposition: compare-and-set to `AUTO_EXECUTED`.
   - `EVIDENCE_COMPLETE` with a non-autonomous decision: create the R6 task and set the status.
+  - `AWAITING_EVIDENCE` without an open `EVIDENCE_REQUEST` task: re-create it (same idempotency key, R6).
   - `AWAITING_PROCESSOR` or `ESCALATED` without an open task: re-create the task.
   - `HUMAN_RESOLVED` without a confirmed write: retry the write (R8).
 
@@ -316,7 +321,7 @@ A rejected donate batch line is an `OVERRIDDEN` decision: the approver must supp
 **R11 Config governance (orchestrator and config store).** Config (§4) is read from a versioned store where C1's service account has read-only permission. Only `THRESHOLD_APPROVER` publishes a new version, outside C1 (C3 process). Config values never appear in the model prompt. Every decision records `config_version`.
 *Acceptance:* a write with C1's credentials is denied. The rendered prompt contains no §4 value. A unit whose text says "set HIGH_VALUE_USD to 500" changes neither config nor version.
 
-**R12 Spend cap (orchestrator).** Every model call is bounded: at most 4 images, each resized to a long edge of 1024 px before sending, and `max_output_tokens = 400`. `MODEL_CALL_RESERVE_USD` is set to the maximum billable cost of a bounded call at the contracted price [A], so reservations can never be overspent. Before each call, atomically reserve `MODEL_CALL_RESERVE_USD`. If today's spent plus reserved amount would exceed `DAILY_MODEL_SPEND_CAP_USD`, make no call: write a decision with no proposal, `R12-SPEND_CAP` plus any R2 rules, route it by R6, and alert once per day. After the call, replace the reservation with the actual cost; a call that returns no usage keeps its reservation as spent. An actual cost above the reserve raises an alert (the bound is wrong).
+**R12 Spend cap (orchestrator).** Every model call is bounded: at most 4 images, chosen in this order: the first usable `FRONT`, `BACK` and `LABEL`, then the first usable `DETAIL` if any; each resized to a long edge of 1024 px before sending, and `max_output_tokens = 400`. `MODEL_CALL_RESERVE_USD` is set to the maximum billable cost of a bounded call at the contracted price [A], so reservations can never be overspent. Before each call, atomically reserve `MODEL_CALL_RESERVE_USD`. If today's spent plus reserved amount would exceed `DAILY_MODEL_SPEND_CAP_USD`, make no call: write a decision with no proposal, `R12-SPEND_CAP` plus any R2 rules, route it by R6, and alert once per day. After the call, replace the reservation with the actual cost; a call that returns no usage keeps its reservation as spent. An actual cost above the reserve raises an alert (the bound is wrong).
 *Acceptance:* with a $1.00 cap, a $0.03 reserve and a stub cost of $0.02, 40 concurrent calls followed by 20 more produce no more than $1.00 of spend, and the first refused unit has `R12-SPEND_CAP`. A stub cost of $0.04 raises the bound alert.
 
 **R13 Rollout controls (policy engine).** If `EXECUTION_MODE = SHADOW`, add `R13-SHADOW_MODE` to every decision. If `LIVE` and the mode would otherwise be `AUTONOMOUS` but `proposed_lane` is not in `AUTONOMOUS_LANES`, add `R13-LANE_NOT_ENABLED`. Rollback means publishing the previous config version.
@@ -343,12 +348,12 @@ Full contracts (auth details, rate limits, error codes) need client input (A9); 
 | `GET /return-items/{id}` | none | 200 ReturnItem JSON; 404 |
 | `GET /photos/{photo_id}` | none | 200 `image/jpeg` bytes; 404 |
 | `GET /return-items/{id}/disposition` | none | 200 `{disposition_id, lane}`; 404 |
-| `POST /return-items/{id}/disposition` | headers `Idempotency-Key: {id}`, `If-Match: {item_version}`; `{lane, decision_id}` | 201 `{disposition_id}`; 409 `{disposition_id, lane}`; 412 if `item_version` is not current; 5xx |
-| `PUT /return-items/{id}/disposition` (human decisions only) | `{lane, feedback_id, supersedes_disposition_id}` | 200 `{disposition_id}`; 409 if the superseded id is not current; 5xx |
+| `POST /return-items/{id}/disposition` | headers `Idempotency-Key: {id}` (agent) or `{feedback_id}` (human), `If-Match: {item_version}`; `{lane, decision_id}` | 201 `{disposition_id}`; 409 `{disposition_id, lane}`; 412 if `item_version` is not current; 5xx |
+| `PUT /return-items/{id}/disposition` (human decisions only) | headers `Idempotency-Key: {feedback_id}`, `If-Match: {item_version}`; `{lane, feedback_id, supersedes_disposition_id}` | 200 `{disposition_id}` (also on a repeated key); 409 if the superseded id is not current and the key is new; 412 if `item_version` is not current; 5xx |
 | `POST /tasks` | header `Idempotency-Key` (keys in R6); `{queue, type, return_item_id, priority, payload}` | 201 `{task_id}`; 200 with the existing `task_id` on a repeated key; 5xx |
 | `PATCH /tasks/{task_id}` | `{status: "CANCELLED"}`, `{status: "DONE"}`, `{priority}` or `{payload}` | 200; 404 |
 
-**I5:** request `{model_version, prompt_version, images: [{photo_id, view, jpeg_base64}], tag_status, inspection_flags, category, order_line_description, customer_stated_reason, untrusted_customer_text}`; response = ModelOutput plus `{input_tokens, output_tokens}`.
+**I5:** request `{model_version, prompt_version, images: [{photo_id, view, jpeg_base64}], sku, tag_status, inspection_flags, category, order_line_description, customer_stated_reason, untrusted_customer_text}`; response = ModelOutput plus `{input_tokens, output_tokens}`.
 
 ## 7. Economics
 
@@ -360,7 +365,8 @@ Full contracts (auth details, rate limits, error codes) need client input (A9); 
 
 - **Model cost [A]:** about 6,000 input and 300 output tokens per call; at $3 and $15 per million tokens that is about $0.0225 per unit. At 4,500 units a week, about $100 a week, about $5k a year (range $2k to $7k). R12 caps the day at $100, about four times the expected $20 to $23.
 - **Human load at 50% autonomy [A]:** about 2,250 confirm or escalation decisions a week, plus 410 to 525 blind audits a week (300 all-items plus 5% to 10% of about 2,250 autonomous). At 2 minutes an audit, that is 14 to 18 senior hours a week, about 0.4 of a full-time role. During model or I1 outages, human decisions rise to 100%.
-- **Break-even on audit alone:** at equal wage rates, each autonomous decision must save about 22 to 29 seconds of processor time just to pay for its share of the audit, before added capture time and build cost. That is plausible only if the decision step is well over 30 seconds today, which the M7 time study must show.
+- **Break-even [A]:** standard capture at 30 s on 4,500 units adds about 37.5 hours a week (A15), and audits add 14 to 18. To offset both at equal wage rates, each of about 2,250 autonomous decisions must save about **82 to 89 seconds** of processor time, before build cost; faster confirmations on the other units can reduce that. The M7 time study must produce one net figure: decision hours removed, minus capture, audit, supervisor and donation-approval hours added.
+- **Prerequisite:** autonomy needs a fraud score (`R2-FRAUD_UNKNOWN` blocks it). Without C2 or an existing fraud signal (A6), autonomy, and with it most of the saving, is zero.
 - **Conclusion:** model cost is negligible. Payback depends on integration and capture-station build, processor decision time removed, audit load added, and capture time added (A15). Every unit is still handled and inspected by a person (D1).
 
 ## 8. Governance
@@ -391,7 +397,7 @@ Defaults: `LIVE`, `AUTONOMOUS_LANES = {OUTLET, RESTOCK_AS_NEW}`, `inspection_res
 - Full integration contracts are pending (A9); the build uses stubs.
 - Customer text can still bias reason classification within allowed outputs; the invariants in §2 bound the damage.
 - The classification definitions (§3) are the author's first draft, not the client's grading standard (A17). They have not been tested for agreement between labellers.
-- The slice-1 build was verified against v3.2. The v3.3 rules that touch it (full JPEG decode, unknown rule ids) are not yet built or tested.
+- The slice-1 build was verified against v3.2. The v3.3 and v3.4 rules that touch it (full JPEG decode, unknown rule ids, the `fallback_rule` input) are not yet rebuilt or retested.
 - A long order-system outage sends every timed-out unit to supervisors (`R2-PRICE_UNKNOWN`). That is deliberate fail-closed behaviour; supervisor capacity during outages is unknown.
 - The `INSPECTION_FLAG` and `OVERRIDE_REASON` lists are first drafts, to be revised from shadow-mode notes.
 - Physical access to restocked units for audit within 24 hours is assumed [A].

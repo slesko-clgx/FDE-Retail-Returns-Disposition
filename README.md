@@ -10,8 +10,8 @@ A training project for the FDE program's **Module 1: AI-Native Specification**, 
 
 | Path | Contents |
 |---|---|
-| `docs/module-1/01`…`05-*.md` | Five artefacts: problem and metrics, delegation analysis, spec (v3.3, R1 to R13), validation design, assumptions (A1 to A17) |
-| `docs/module-1/self-check-v1.md` | Four spec review rounds |
+| `docs/module-1/01`…`05-*.md` | Five artefacts: problem and metrics, delegation analysis, spec (v3.4, R1 to R13), validation design, assumptions (A1 to A17) |
+| `docs/module-1/self-check-v1.md`, `self-assessment-v3.3.md` | Five spec review rounds; the latest self-assessment output |
 | `docs/module-1/build-loop/` | Build-loop log and Claude Code transcripts |
 | `docs/module-1/critique-pool/`, `peer-review/` | Critique-pool draft, peer-review package, squad note |
 | `slice1/` | What Claude Code built (policy engine and evidence check) and its own tests |
@@ -24,10 +24,10 @@ A training project for the FDE program's **Module 1: AI-Native Specification**, 
 | **Closed build loops** | **1** (slice 1: R1 to R5, R13) | 2 Claude Code runs: the build, then 1 fix iteration |
 | Hidden acceptance checks | 159, then 161 | 159/159 first time. An added check found a fail-open (a spec Design Gap). 161/161 after the spec fix |
 | Claude Code questions | 13 | 4 real spec gaps, 7 already answered by the spec, 2 immaterial |
-| Spec review rounds | 4 | 58 to 82 out of 100 on a cold read |
+| Spec review rounds | 5 | 58, 62, 82 (narrow pass), 74 (full self-assessment of v3.3; fixed in v3.4) |
 
 Run the checks: `python3 -m venv .venv && .venv/bin/pip install pytest Pillow && .venv/bin/python -m pytest acceptance slice1/tests`
 
 ## Status
 
-**Done:** five artefacts, critique-pool draft, one closed build loop, peer-review package. **Open:** the grade and reason definitions are a draft pending the client's standard (A17). Two v3.3 rules and orchestration (R6 to R12) are not built yet. **Dates:** critique-pool upload about Dec 2; critique Dec 3; Gate 1 Dec 10 to 11.
+**Done:** five artefacts, critique-pool draft, one closed build loop, peer-review package. **Open:** the grade and reason definitions are a draft pending the client's standard (A17). Rules added since v3.2 and orchestration (R6 to R12) are not built yet. **Dates:** critique-pool upload about Dec 2; critique Dec 3; Gate 1 Dec 10 to 11.
